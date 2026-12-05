@@ -1,0 +1,12 @@
+---
+title: "ProjectPartTwo"
+author: "Dylan Plut, Justin Lee, Devin Press"
+date: "2026-12-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## ST 362 Group Project - Part Two
