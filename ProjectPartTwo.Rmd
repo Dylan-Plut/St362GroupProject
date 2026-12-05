@@ -15,6 +15,8 @@ Authored by Dylan Plut, Justin Lee, and Devin Press. For this group project we w
 
 ***Which kinds of player skills (shooting, play making, or skating) explain how much a player tilts 5v5 play in their teams favor?***
 
+We are hoping to discover something interesting about which traits matter, and how the top players in the league have them (evenly, skewed to one, etc)?
+
 # Data
 
 ```{r load}
@@ -27,6 +29,12 @@ test  <- subset(d, season == 2025 & regular)  # 2025-26 regulars (test)
 c(nrow(all24), nrow(train), nrow(test))
 ```
 
+The response we will be using here is rel_xg, which is the payers on ice expected goals relative to the teams share without them. This basically normalizes players performance to the team they play on, since players on better teams would likely be "uplifted" naturally by the teams positive performance.
+
+There are 14 covariates, 12 of which are continuous, and 2 that are categorical. They are shown in the above table.
+
+We also split the data into train in test, so that we can ensure we did not overfit and measure our models performance against out of sample data. Dataset train has 579 observations, and test has 584 observations. Typically a test set is small, but we want to take a larger one since we have a plethora of data and want the test data to be more significant.
+
 # Data Quality and Exploration
 
 ```{r eda, fig.height = 3}
@@ -36,6 +44,8 @@ boxplot(rel_xg ~ pos2, data = train, main = "By position")
 plot(rel_xg ~ hrs, data = all24, cex = 0.5, xlab = "5v5 hours", main = "Filter: 500 min")
 abline(v = 500 / 60, col = 2, lty = 2)
 ```
+
+Our EDA shows that
 
 ```{r eda-cor}
 traits <- c("ixg60", "hd60", "finish60", "a1_60", "a2_60",
@@ -92,6 +102,8 @@ cd <- cooks.distance(mA)
 sum(cd > 4 / nrow(train))                       # points flagged by D > 4/n
 head(train$name[order(cd, decreasing = TRUE)], 5)
 ```
+
+What a great result here! the plots are all basically perfect, which means we can safely accept our LINE assumptions and proceed with modelling with this in mind.
 
 ```{r handoff}
 saveRDS(list(train = train, test = test), "p2_data.rds")
