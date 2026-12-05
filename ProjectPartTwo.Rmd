@@ -45,8 +45,6 @@ plot(rel_xg ~ hrs, data = all24, cex = 0.5, xlab = "5v5 hours", main = "Filter: 
 abline(v = 500 / 60, col = 2, lty = 2)
 ```
 
-Our EDA shows that
-
 ```{r eda-cor}
 traits <- c("ixg60", "hd60", "finish60", "a1_60", "a2_60",
             "burst60", "dist60", "toi_gp", "ozs", "age")
@@ -54,6 +52,18 @@ t(round(cor(train[traits], train$rel_xg), 2))   # correlation of each trait with
 round(vif(lm(rel_xg ~ ixg60 + hd60 + finish60 + shots60 + a1_60 + a2_60 +
                burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots, data = train)), 1)
 ```
+
+Our EDA shows that the response is centered near 0, symmetric, and has no missing values, so we will not need to apply any transformations. It also is a good result in the context of our line assumptions (more on this below). They are centered to zero naturally because we compare players as an offset to the teams natural performance, so zero here means a player is not bad or good relative to the team.
+
+Forwards and defense have nearly identical rel_xg distrubutions, so position alone does not seperate players (there can be good and bad forwards and defense, picking one position does not affect whether you will contribute or not.) It may seem odd at first that they are the same. Arent forwards better? While this is true, defensive players earn there scores by *preventing* goals, which lowers the denominator of the rel_xg fraction. Forwards increase the numerator. So we get to measure both evenly!
+
+We also validate our 500 minutes played to be in the data rule, since it shows that everything under that is basically noise (high variance for low hour players, they could get lucky in that short time or be cut for poor performance).
+
+Some other notable findings: Play making and shooting look really good as predictors, surprisingly skating seems to show no correlation (this may be how we are doing our analysis since anecdotaly there is a strong consensus that this is one of the most important things in hockey (counter argument being everyone is a good skater since its important...)).
+
+We also identify colinearity: Individual expected goals and high danger chances, position with a variety of shooting, ice time, and even skating, and finally skating distance with individual expected goals.
+
+Ice time per game partly reflects coaches' trust in good players rather than causing good results (bias), so including it may understate the skill effects; we keep it as a control for role and usage.
 
 # Hand-Curated Models
 
@@ -90,6 +100,8 @@ mB <- lm(rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60) *
 summary(mB)
 anova(mA, mB)
 ```
+
+---FInal part to do.
 
 # Residual Diagnostics
 
