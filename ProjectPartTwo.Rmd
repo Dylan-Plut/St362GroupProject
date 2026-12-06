@@ -67,17 +67,11 @@ Ice time per game partly reflects coaches' trust in good players rather than cau
 
 # Hand-Curated Models
 
-For model A, we will explore the 3 trait buckets, those being shooting, skating, and play making. The model groups these together so we can compare how they effect rel_xg. We are also embedding our model controls (toi_gp onwards) so we can how the player is used.
-
 ```{r modelA}
 mA <- lm(rel_xg ~ ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60 +
            toi_gp + ozs + age + pos2 + shoots, data = train)
 summary(mA)
-```
 
-After fitting the mode we get an R\^2 of 0.298 (our model explains 30% of the differences in rel_xg between players. For a very rapid sport with lots of variables, I'll take it). We see that significant predictors are ixg60, a1_60, a2_60, toi_gp, ozs, pos2D. hd60 and finish60 are not significant likely because they overlap with ixg60.
-
-```{r modelA-tests}
 noShoot <- lm(rel_xg ~ a1_60 + a2_60 + burst60 + dist60 +
                 toi_gp + ozs + age + pos2 + shoots, data = train)
 noPlay  <- lm(rel_xg ~ ixg60 + hd60 + finish60 + burst60 + dist60 +
@@ -88,10 +82,6 @@ anova(noShoot, mA)
 anova(noPlay, mA)
 anova(noSkate, mA)
 ```
-
-Our bucket F-tests reveal which buckets of players mattter. Removing shooting and playmaking led to measurable impacts in model performance! surprisingly, skating did not. We conclude shooting sig (p\<2e-16), playmaking sig (p=2e-6), and skating insignificance (p=0.46).
-
-Now we look at this backwards. Start with the controls only model and add in the buckets to see how they may or may not help:
 
 ```{r one-trait}
 ctrl    <- lm(rel_xg ~ toi_gp + ozs + age + pos2 + shoots, data = train)
@@ -104,10 +94,6 @@ data.frame(adj_r2 = sapply(mods, function(m) summary(m)$adj.r.squared),
            AIC = sapply(mods, AIC))
 ```
 
-The adjusted R-squared results show how each bucket builds from the controll model, as opposed to the previous test which was seeing if a bucket helped given the other ones were already included. In this test we essentially draw the same result: Shooting really helps, so does playmaking, but skating does not help our baseline.
-
-For model B now, we will see positions interactions with each term so we can determine whether each trait is the same for forwards and defense (after the normalization we always do):
-
 ```{r modelB}
 mB <- lm(rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60) * pos2 +
            toi_gp + ozs + age + shoots, data = train)
@@ -115,15 +101,60 @@ summary(mB)
 anova(mA, mB)
 ```
 
-We fail to reject this hypothesis based on the results, so since model A is simpler and doing just as well, we will choose that to be our final handpicked model.
+# Model From Automated Selection Procedures
 
-Assuming we did a good job, we should be close to the results we get in the next sections for the other model selection methods.
+```{r}
+full_model <- lm(rel_xg ~ ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots, data = train)
 
-# Residual Diagnostics (Handpicked Model)
+#Stepwise selection using backward elimination BIC(k=ln(n))
+#Using BIC over AIC because in 5v5 hockey relative expected goals (rel_xg) has a lot of single-season variance and noise
+BACK_BIC <- step(full_model, direction = "backward", k = log(nobs(full_model)), trace = 0)
+formula(BACK_BIC)
+setdiff(attr(terms(full_model), "term.labels"), attr(terms(BACK_BIC), "term.labels"))
+m_step <- BACK_BIC
+```
+
+# LASSO Regression Model
+
+```{r}
+#Using LASSO
+lasso_formula <- rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60) * pos2 + toi_gp + ozs
+
+x_train <- model.matrix(lasso_formula, data = train)[, -1]
+y_train <- train$rel_xg
+
+cv_lasso <- cv.glmnet(x_train, y_train, alpha = 1)
+c(lambda_min = cv_lasso$lambda.min, lambda_1se = cv_lasso$lambda.1se)
+
+par(mfrow = c(1,2))
+plot(cv_lasso, main = "LASSO CV Curve")
+plot(cv_lasso$glmnet.fit, xvar = "lambda", label = TRUE)
+abline(v = -log(cv_lasso$lambda.1se), lty = 2)
+par(mfrow = c(1,1))
+
+coef_lasso = coef(cv_lasso, s = "lambda.1se")
+coef_lasso
+```
+
+We are using LASSO over Ridge because LASSO shrinks the irrelevant traits to exactly zero which renders them useless compared to Ridge which is shrinking them near zero giving the traits some impact.
+
+Instead of just feeding every column in the data set into cv.glmnet(), we constructed a lasso_formula that is created using hockey logic. We are excluding age and shoots because they are variables that do not involve skill and are also irrelevant. We included a position interaction because forwards and defencemen generate offense and play 5v5 fundamentally differently which is allowing some skills to be more meaningful or useless then other depending on their position.
+
+---Final part to do.
+
+# Residual Diagnostics
 
 ```{r residuals}
 par(mfrow = c(2, 2))
 plot(mA)
+par(mfrow = c(1, 1))
+
+par(mfrow = c(2, 2))
+plot(mB)
+par(mfrow = c(1, 1))
+
+par(mfrow = c(2, 2))
+plot(m_step)
 par(mfrow = c(1, 1))
 
 cd <- cooks.distance(mA)
