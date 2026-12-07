@@ -6,7 +6,8 @@ output: html_document
 ---
 
 ```{r setup, message=FALSE}
-library(car)      # vif()
+library(car)   
+library(glmnet)# vif()
 ```
 
 # Group Project - Part Two
@@ -140,8 +141,6 @@ We are using LASSO over Ridge because LASSO shrinks the irrelevant traits to exa
 
 Instead of just feeding every column in the data set into cv.glmnet(), we constructed a lasso_formula that is created using hockey logic. We are excluding age and shoots because they are variables that do not involve skill and are also irrelevant. We included a position interaction because forwards and defencemen generate offense and play 5v5 fundamentally differently which is allowing some skills to be more meaningful or useless then other depending on their position.
 
----Final part to do.
-
 # Residual Diagnostics
 
 ```{r residuals}
@@ -162,7 +161,84 @@ sum(cd > 4 / nrow(train))                       # points flagged by D > 4/n
 head(train$name[order(cd, decreasing = TRUE)], 5)
 ```
 
-What a great result here! the plots are all basically perfect, which means we can safely accept our LINE assumptions and proceed with modelling with this in mind.
+# Model Comparison:
+
+Hand Curated models
+
+```{r}
+summary(mA)$adj.r.squared
+summary(mA)$sigma
+sd(train$rel_xg)          
+AIC(mA); BIC(mA)
+```
+
+From these tests of the mA model (the chosen one of the hand currated models because anova between mB and mA showed not significant difference). With this model we can explain 30% of the variation in the 20204-2025 regular season we know with from our R\^2.
+
+```{r}
+summary(m_step)$adj.r.squared
+summary(m_step)$sigma
+sd(train$rel_xg)          
+AIC(m_step); BIC(m_step)
+```
+
+Doing the same test with the automatic selection process model we can see that the values all around are very similar but with that of our mA model but the m_step model is preferred as shown by both the AIC and BIC of both models
+
+Comparisons on the test set (Lasso is not a lm and can't be compared like the two above)
+
+```{r}
+rmse <- function(y, yhat) sqrt(mean((y - yhat)^2))
+
+x_train <- model.matrix(lasso_formula, data = train)[, -1]
+x_test  <- model.matrix(lasso_formula, data = test)[, -1]
+
+pred_train <- list(
+  mA     = fitted(mA),
+  m_step = fitted(m_step),
+  LASSO  = as.numeric(predict(cv_lasso, newx = x_train, s = "lambda.1se"))
+)
+pred_test <- list(
+  mA     = predict(mA,     newdata = test),
+  m_step = predict(m_step, newdata = test),
+  LASSO  = as.numeric(predict(cv_lasso, newx = x_test, s = "lambda.1se"))
+)
+
+comparison <- data.frame(
+  n_terms    = c(length(coef(mA)) - 1,
+                 length(coef(m_step)) - 1,
+                 sum(as.matrix(coef_lasso) != 0) - 1),
+  adj_R2     = c(summary(mA)$adj.r.squared,
+                 summary(m_step)$adj.r.squared,
+                 NA),
+  AIC        = c(AIC(mA), AIC(m_step), NA),
+  BIC        = c(BIC(mA), BIC(m_step), NA),
+  train_RMSE = sapply(pred_train, function(p) rmse(train$rel_xg, p)),
+  test_RMSE  = sapply(pred_test,  function(p) rmse(test$rel_xg,  p)),
+  row.names  = c("mA (hand-curated)", "m_step (BIC)", "LASSO (1se)")
+)
+round(comparison, 3)
+
+rmse(test$rel_xg, rep(mean(train$rel_xg), nrow(test)))
+```
+
+From the testing we can see that almost all the values are extremely equal, Therefore from our test set is that all our models are relatively similar in terms of prediction capabilities based on our RMSE which is very small with about 0.05 difference at the max and including the fact that we have only 580 test players and a very noisy outcome. We will treat these values as equal.
+
+From this we will take the model with the least complexity when the fit is equal. Therefore we will take the m_step model as it has the lowest complexity and AIC/BIC. while the RMSE is within 0.01 pf the LASSO model. Therefore for our context the best model is the stepwise.
+
+We do have to take into account that the stepwise model was selected on the training data and the p-values should not be taken at face value.
+
+# Conclusion
+
+```{r}
+coef(lm(scale(rel_xg) ~ scale(ixg60) + scale(a1_60) + scale(a2_60) +
+          scale(toi_gp) + scale(ozs) + pos2, data = train))
+confint(m_step)
+```
+
+In conclusion from our selected model it suggests that shooting and play making ability, but not skating are associated with home much a player tilts a 5v5 hockey game in their favor. With this on a standardized scale expected goals is by far the strongest association with a roughly three times that of both primary and secondary assists. We can then see the between the assist the CI overlap pretty heavily so we cannot determine which exactly is more important. Lastly it should be noted that defense men are about 5 points higher rel_xg compared to forwards of the same offensive production which means that if you have an extremely prolific scoring defense men it will greatly increase the odds of a team doing well.
+
+In final conclusive statement the most important player skill that will increase the odds in the favor of a players team is their shooting ability.
+
+Limitations: these are associations from observational data, not causal effects. The data covers one season for training and one for testing, covering only 5v5 play, and the same players appear in both seasons, so the test set is not fully independent. Ice time partly reflects coaches' trust, and ice time and offensive-zone starts overlap with the skill variables, which makes individual coefficients harder to interpret (the negative ozs effect is unexpected). The selection used the training data, so p-values are optimistic, and the skating result may reflect how skating is measured, not how little it matters. Finally, relative xG is noisy within a single season, which limits how well any model can predict it.
 
 ```{r handoff}
 saveRDS(list(train = train, test = test), "p2_data.rds")
