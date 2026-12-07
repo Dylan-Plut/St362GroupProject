@@ -6,7 +6,8 @@ output: html_document
 ---
 
 ```{r setup, message=FALSE}
-library(car)      # vif()
+library(car)   
+library(glmnet)# vif()
 ```
 
 # Group Project - Part Two
