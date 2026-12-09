@@ -1,22 +1,38 @@
 ---
-title: "ProjectPartTwo"
+title: "ST362 Group Project: Part Two"
+subtitle: "Which player skills tilt 5v5 play?"
 author: "Dylan Plut, Justin Lee, Devin Press"
 date: "2026-12-05"
-output: html_document
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+  html_document:
+    toc: true
+    number_sections: true
+geometry: margin=1in
+fontsize: 11pt
 ---
 
-```{r setup, message=FALSE}
-library(car)   
-library(glmnet)# vif()
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE,
+                      fig.align = "center", tidy = FALSE)
 ```
 
-# Group Project - Part Two
+```{r libraries}
+library(car)     # vif()
+library(glmnet)  # LASSO: cv.glmnet()
+```
 
-Authored by Dylan Plut, Justin Lee, and Devin Press. For this group project we will be taking a look at some more NHL data (moneypuck as well as NHL Edge), with the following guiding question for our analysis:
+\newpage
 
-***Which kinds of player skills (shooting, play making, or skating) explain how much a player tilts 5v5 play in their teams favor?***
+# Introduction
 
-We are hoping to discover something interesting about which traits matter, and how the top players in the league have them (evenly, skewed to one, etc)?
+For this group project we will be taking a look at some more NHL data (MoneyPuck as well as NHL Edge), with the following guiding question for our analysis:
+
+***Which kinds of player skills (shooting, playmaking, or skating) explain how much a player tilts 5v5 play in their team's favour?***
+
+We are hoping to discover something interesting about which traits matter, and how the top players in the league have them (evenly, skewed to one, etc.).
 
 # Data
 
@@ -24,17 +40,32 @@ We are hoping to discover something interesting about which traits matter, and h
 d <- read.csv("p2_skaters.csv")
 d$pos2   <- factor(d$pos2, levels = c("F", "D"))
 d$shoots <- factor(d$shoots)
-all24 <- subset(d, season == 2024)            # all 5v5 player-seasons (filter plot)
+all24 <- subset(d, season == 2024)            # all 5v5 player-seasons
 train <- subset(d, season == 2024 & regular)  # 2024-25 regulars (training)
 test  <- subset(d, season == 2025 & regular)  # 2025-26 regulars (test)
-c(nrow(all24), nrow(train), nrow(test))
+c(all24 = nrow(all24), train = nrow(train), test = nrow(test))
 ```
 
-The response we will be using here is rel_xg, which is the payers on ice expected goals relative to the teams share without them. This basically normalizes players performance to the team they play on, since players on better teams would likely be "uplifted" naturally by the teams positive performance.
+```{r variables}
+# variables used in the analysis, grouped by the skill they measure
+vars <- data.frame(
+  variable = c("rel_xg", "ixg60", "hd60", "finish60", "shots60",
+               "a1_60", "a2_60", "burst60", "dist60",
+               "toi_gp", "ozs", "age", "pos2", "shoots"),
+  role     = c("response", rep("shooting", 4), rep("playmaking", 2),
+               rep("skating", 2), rep("control", 5))
+)
+vars$type    <- sapply(train[vars$variable], function(x) class(x)[1])
+vars$example <- sapply(train[vars$variable],
+                       function(x) format(x[1], digits = 3))
+knitr::kable(vars, caption = "Variables (example values from the first player)")
+```
 
-There are 14 covariates, 12 of which are continuous, and 2 that are categorical. They are shown in the above table.
+The response we will be using here is `rel_xg`, which is the player's on-ice expected goals relative to the team's share without them. This basically normalizes a player's performance to the team they play on, since players on better teams would likely be "uplifted" naturally by the team's positive performance.
 
-We also split the data into train in test, so that we can ensure we did not overfit and measure our models performance against out of sample data. Dataset train has 579 observations, and test has 584 observations. Typically a test set is small, but we want to take a larger one since we have a plethora of data and want the test data to be more significant.
+There are 13 covariates, 11 of which are continuous, and 2 that are categorical. They are shown in the above table.
+
+We also split the data into train and test, so that we can ensure we did not overfit and measure our models' performance against out-of-sample data. The training set has `r nrow(train)` observations, and the test set has `r nrow(test)` observations. Typically a test set is small, but we want to take a larger one since we have a plethora of data and want the test data to be more significant.
 
 # Data Quality and Exploration
 
@@ -42,37 +73,46 @@ We also split the data into train in test, so that we can ensure we did not over
 par(mfrow = c(1, 3))
 hist(train$rel_xg, breaks = 30, main = "Relative xG%", xlab = "rel_xg")
 boxplot(rel_xg ~ pos2, data = train, main = "By position")
-plot(rel_xg ~ hrs, data = all24, cex = 0.5, xlab = "5v5 hours", main = "Filter: 500 min")
+plot(rel_xg ~ hrs, data = all24, cex = 0.5,
+     xlab = "5v5 hours", main = "Filter: 500 min")
 abline(v = 500 / 60, col = 2, lty = 2)
 ```
 
 ```{r eda-cor}
 traits <- c("ixg60", "hd60", "finish60", "a1_60", "a2_60",
             "burst60", "dist60", "toi_gp", "ozs", "age")
-t(round(cor(train[traits], train$rel_xg), 2))   # correlation of each trait with rel_xg
+# correlation of each trait with rel_xg
+t(round(cor(train[traits], train$rel_xg), 2))
 round(vif(lm(rel_xg ~ ixg60 + hd60 + finish60 + shots60 + a1_60 + a2_60 +
-               burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots, data = train)), 1)
+               burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots,
+             data = train)), 1)
 ```
 
-Our EDA shows that the response is centered near 0, symmetric, and has no missing values, so we will not need to apply any transformations. It also is a good result in the context of our line assumptions (more on this below). They are centered to zero naturally because we compare players as an offset to the teams natural performance, so zero here means a player is not bad or good relative to the team.
+Our EDA shows that the response is centered near 0, symmetric, and has no missing values, so we will not need to apply any transformations. This is also a good result in the context of our LINE assumptions (more on this below). The values are centered at zero naturally because we compare players as an offset to the team's natural performance, so zero here means a player is neither bad nor good relative to the team.
 
-Forwards and defense have nearly identical rel_xg distrubutions, so position alone does not seperate players (there can be good and bad forwards and defense, picking one position does not affect whether you will contribute or not.) It may seem odd at first that they are the same. Arent forwards better? While this is true, defensive players earn there scores by *preventing* goals, which lowers the denominator of the rel_xg fraction. Forwards increase the numerator. So we get to measure both evenly!
+Forwards and defence have nearly identical `rel_xg` distributions, so position alone does not separate players (there can be good and bad forwards and defence; picking one position does not affect whether you will contribute or not). It may seem odd at first that they are the same. Aren't forwards better? While forwards produce more offence, defensive players earn their scores by *preventing* goals, which lowers the denominator of the `rel_xg` fraction. Forwards increase the numerator. So we get to measure both evenly!
 
-We also validate our 500 minutes played to be in the data rule, since it shows that everything under that is basically noise (high variance for low hour players, they could get lucky in that short time or be cut for poor performance).
+We also validate our rule of keeping only players with at least 500 minutes played, since the plot shows that everything under that is basically noise (high variance for low-hour players, who could get lucky in that short time or be cut for poor performance).
 
-Some other notable findings: Play making and shooting look really good as predictors, surprisingly skating seems to show no correlation (this may be how we are doing our analysis since anecdotaly there is a strong consensus that this is one of the most important things in hockey (counter argument being everyone is a good skater since its important...)).
+Some other notable findings: playmaking and shooting look really good as predictors, while surprisingly skating seems to show no correlation. This may be due to how we are doing our analysis, since anecdotally there is a strong consensus that skating is one of the most important things in hockey (the counter-argument being that everyone in the NHL is a good skater, since it is so important).
 
-We also identify colinearity: Individual expected goals and high danger chances, position with a variety of shooting, ice time, and even skating, and finally skating distance with individual expected goals.
+We also identify collinearity: individual expected goals with high-danger chances; position with a variety of shooting, ice time, and even skating variables; and finally skating distance with individual expected goals.
 
 Ice time per game partly reflects coaches' trust in good players rather than causing good results (bias), so including it may understate the skill effects; we keep it as a control for role and usage.
 
 # Hand-Curated Models
 
+## Model A: all skill groups
+
 ```{r modelA}
 mA <- lm(rel_xg ~ ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60 +
            toi_gp + ozs + age + pos2 + shoots, data = train)
 summary(mA)
+```
 
+Partial F-tests dropping one skill group at a time:
+
+```{r modelA-groups}
 noShoot <- lm(rel_xg ~ a1_60 + a2_60 + burst60 + dist60 +
                 toi_gp + ozs + age + pos2 + shoots, data = train)
 noPlay  <- lm(rel_xg ~ ixg60 + hd60 + finish60 + burst60 + dist60 +
@@ -84,19 +124,31 @@ anova(noPlay, mA)
 anova(noSkate, mA)
 ```
 
+## One skill group at a time
+
 ```{r one-trait}
 ctrl    <- lm(rel_xg ~ toi_gp + ozs + age + pos2 + shoots, data = train)
-shooter <- lm(rel_xg ~ ixg60 + hd60 + finish60 + toi_gp + ozs + age + pos2 + shoots, data = train)
-playmkr <- lm(rel_xg ~ a1_60 + a2_60 + toi_gp + ozs + age + pos2 + shoots, data = train)
-skater  <- lm(rel_xg ~ burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots, data = train)
+shooter <- lm(rel_xg ~ ixg60 + hd60 + finish60 +
+                toi_gp + ozs + age + pos2 + shoots, data = train)
+playmkr <- lm(rel_xg ~ a1_60 + a2_60 +
+                toi_gp + ozs + age + pos2 + shoots, data = train)
+skater  <- lm(rel_xg ~ burst60 + dist60 +
+                toi_gp + ozs + age + pos2 + shoots, data = train)
 
-mods <- list(controls = ctrl, shooter = shooter, playmaker = playmkr, skater = skater)
-data.frame(adj_r2 = sapply(mods, function(m) summary(m)$adj.r.squared),
-           AIC = sapply(mods, AIC))
+mods <- list(controls = ctrl, shooter = shooter,
+             playmaker = playmkr, skater = skater)
+one_group <- data.frame(
+  adj_r2 = sapply(mods, function(m) summary(m)$adj.r.squared),
+  AIC    = sapply(mods, AIC)
+)
+knitr::kable(one_group, digits = 3, caption = "Controls plus one skill group")
 ```
 
+## Model B: skills by position
+
 ```{r modelB}
-mB <- lm(rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60) * pos2 +
+mB <- lm(rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 +
+                     burst60 + dist60) * pos2 +
            toi_gp + ozs + age + shoots, data = train)
 summary(mB)
 anova(mA, mB)
@@ -104,88 +156,105 @@ anova(mA, mB)
 
 # Model From Automated Selection Procedures
 
-```{r}
-full_model <- lm(rel_xg ~ ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots, data = train)
+```{r stepwise}
+full_model <- lm(rel_xg ~ ixg60 + hd60 + finish60 + a1_60 + a2_60 +
+                   burst60 + dist60 + toi_gp + ozs + age + pos2 + shoots,
+                 data = train)
 
-#Stepwise selection using backward elimination BIC(k=ln(n))
-#Using BIC over AIC because in 5v5 hockey relative expected goals (rel_xg) has a lot of single-season variance and noise
-BACK_BIC <- step(full_model, direction = "backward", k = log(nobs(full_model)), trace = 0)
+# Stepwise selection using backward elimination with BIC (k = ln(n)).
+# BIC over AIC because 5v5 relative expected goals (rel_xg) has a lot of
+# single-season variance and noise.
+BACK_BIC <- step(full_model, direction = "backward",
+                 k = log(nobs(full_model)), trace = 0)
 formula(BACK_BIC)
-setdiff(attr(terms(full_model), "term.labels"), attr(terms(BACK_BIC), "term.labels"))
+# terms removed by the selection
+setdiff(attr(terms(full_model), "term.labels"),
+        attr(terms(BACK_BIC), "term.labels"))
 m_step <- BACK_BIC
 ```
 
 # LASSO Regression Model
 
-```{r}
-#Using LASSO
-lasso_formula <- rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 + burst60 + dist60) * pos2 + toi_gp + ozs
+```{r lasso, fig.height = 4}
+lasso_formula <- rel_xg ~ (ixg60 + hd60 + finish60 + a1_60 + a2_60 +
+                             burst60 + dist60) * pos2 + toi_gp + ozs
 
 x_train <- model.matrix(lasso_formula, data = train)[, -1]
 y_train <- train$rel_xg
 
+set.seed(362)  # cross-validation folds are random
 cv_lasso <- cv.glmnet(x_train, y_train, alpha = 1)
 c(lambda_min = cv_lasso$lambda.min, lambda_1se = cv_lasso$lambda.1se)
 
-par(mfrow = c(1,2))
+par(mfrow = c(1, 2))
 plot(cv_lasso, main = "LASSO CV Curve")
 plot(cv_lasso$glmnet.fit, xvar = "lambda", label = TRUE)
-abline(v = -log(cv_lasso$lambda.1se), lty = 2)
-par(mfrow = c(1,1))
+abline(v = log(cv_lasso$lambda.1se), lty = 2)
+par(mfrow = c(1, 1))
 
-coef_lasso = coef(cv_lasso, s = "lambda.1se")
+coef_lasso <- coef(cv_lasso, s = "lambda.1se")
 coef_lasso
 ```
 
-We are using LASSO over Ridge because LASSO shrinks the irrelevant traits to exactly zero which renders them useless compared to Ridge which is shrinking them near zero giving the traits some impact.
+We are using LASSO over Ridge because LASSO shrinks irrelevant traits to exactly zero, removing them from the model, whereas Ridge only shrinks them toward zero, so every trait keeps some impact.
 
-Instead of just feeding every column in the data set into cv.glmnet(), we constructed a lasso_formula that is created using hockey logic. We are excluding age and shoots because they are variables that do not involve skill and are also irrelevant. We included a position interaction because forwards and defencemen generate offense and play 5v5 fundamentally differently which is allowing some skills to be more meaningful or useless then other depending on their position.
+Instead of just feeding every column in the data set into `cv.glmnet()`, we constructed a `lasso_formula` using hockey logic. We exclude age and shooting hand because they do not involve skill and are not relevant to our question. We included a position interaction because forwards and defencemen generate offence and play 5v5 fundamentally differently, which allows some skills to be more meaningful or useless than others depending on position.
 
 # Residual Diagnostics
 
-```{r residuals}
-par(mfrow = c(2, 2))
+```{r resid-mA, fig.height = 6}
+par(mfrow = c(2, 2), oma = c(0, 0, 2, 0))
 plot(mA)
-par(mfrow = c(1, 1))
-
-par(mfrow = c(2, 2))
-plot(mB)
-par(mfrow = c(1, 1))
-
-par(mfrow = c(2, 2))
-plot(m_step)
-par(mfrow = c(1, 1))
-
-cd <- cooks.distance(mA)
-sum(cd > 4 / nrow(train))                       # points flagged by D > 4/n
-head(train$name[order(cd, decreasing = TRUE)], 5)
+mtext("Model A (hand-curated)", outer = TRUE, font = 2)
 ```
 
-# Model Comparison:
+```{r resid-mB, fig.height = 6}
+par(mfrow = c(2, 2), oma = c(0, 0, 2, 0))
+plot(mB)
+mtext("Model B (skills x position)", outer = TRUE, font = 2)
+```
 
-Hand Curated models
+```{r resid-step, fig.height = 6}
+par(mfrow = c(2, 2), oma = c(0, 0, 2, 0))
+plot(m_step)
+mtext("Stepwise BIC model", outer = TRUE, font = 2)
+```
 
-```{r}
+```{r cooks}
+cd <- cooks.distance(mA)
+sum(cd > 4 / nrow(train))                         # points flagged by D > 4/n
+head(train$name[order(cd, decreasing = TRUE)], 5) # most influential players
+```
+
+# Model Comparison
+
+## Hand-curated model
+
+```{r compare-mA}
 summary(mA)$adj.r.squared
 summary(mA)$sigma
-sd(train$rel_xg)          
+sd(train$rel_xg)
 AIC(mA); BIC(mA)
 ```
 
-From these tests of the mA model (the chosen one of the hand currated models because anova between mB and mA showed not significant difference). With this model we can explain 30% of the variation in the 20204-2025 regular season we know with from our R\^2.
+We test the mA model, which we chose from the hand-curated models because the ANOVA between mB and mA showed no significant difference. With this model we can explain about 30% of the variation in the 2024-2025 regular season, as shown by the $R^2$.
 
-```{r}
+## Stepwise model
+
+```{r compare-step}
 summary(m_step)$adj.r.squared
 summary(m_step)$sigma
-sd(train$rel_xg)          
+sd(train$rel_xg)
 AIC(m_step); BIC(m_step)
 ```
 
-Doing the same test with the automatic selection process model we can see that the values all around are very similar but with that of our mA model but the m_step model is preferred as shown by both the AIC and BIC of both models
+Doing the same tests with the automatic selection model, we can see that the values are all very similar to those of the mA model, but the m_step model is preferred by both AIC and BIC.
 
-Comparisons on the test set (Lasso is not a lm and can't be compared like the two above)
+## Test-set comparison
 
-```{r}
+LASSO is not an `lm` and cannot be compared on $R^2$, AIC, or BIC like the two models above, so we compare all three on prediction error.
+
+```{r compare-test}
 rmse <- function(y, yhat) sqrt(mean((y - yhat)^2))
 
 x_train <- model.matrix(lasso_formula, data = train)[, -1]
@@ -215,31 +284,29 @@ comparison <- data.frame(
   test_RMSE  = sapply(pred_test,  function(p) rmse(test$rel_xg,  p)),
   row.names  = c("mA (hand-curated)", "m_step (BIC)", "LASSO (1se)")
 )
-round(comparison, 3)
+knitr::kable(comparison, digits = 3, caption = "Model comparison")
 
+# baseline: predict the training mean for every test player
 rmse(test$rel_xg, rep(mean(train$rel_xg), nrow(test)))
 ```
 
-From the testing we can see that almost all the values are extremely equal, Therefore from our test set is that all our models are relatively similar in terms of prediction capabilities based on our RMSE which is very small with about 0.05 difference at the max and including the fact that we have only 580 test players and a very noisy outcome. We will treat these values as equal.
+From the testing we can see that almost all the values are extremely close. Our models are relatively similar in prediction ability based on RMSE, differing by at most about 0.05, and given that we have only about 580 test players and a very noisy outcome, we will treat these values as equal.
 
-From this we will take the model with the least complexity when the fit is equal. Therefore we will take the m_step model as it has the lowest complexity and AIC/BIC. while the RMSE is within 0.01 pf the LASSO model. Therefore for our context the best model is the stepwise.
+When the fit is equal, we take the model with the least complexity. Therefore we choose the m_step model, as it has the lowest complexity and AIC/BIC, while its test RMSE is within `r round(abs(comparison["m_step (BIC)", "test_RMSE"] - comparison["LASSO (1se)", "test_RMSE"]), 2)` of the LASSO model. For our context, the best model is the stepwise model.
 
-We do have to take into account that the stepwise model was selected on the training data and the p-values should not be taken at face value.
+We do have to take into account that the stepwise model was selected on the training data, so its p-values should not be taken at face value.
 
 # Conclusion
 
-```{r}
+```{r conclusion}
+# standardized coefficients for the stepwise model's terms
 coef(lm(scale(rel_xg) ~ scale(ixg60) + scale(a1_60) + scale(a2_60) +
           scale(toi_gp) + scale(ozs) + pos2, data = train))
 confint(m_step)
 ```
 
-In conclusion from our selected model it suggests that shooting and play making ability, but not skating are associated with home much a player tilts a 5v5 hockey game in their favor. With this on a standardized scale expected goals is by far the strongest association with a roughly three times that of both primary and secondary assists. We can then see the between the assist the CI overlap pretty heavily so we cannot determine which exactly is more important. Lastly it should be noted that defense men are about 5 points higher rel_xg compared to forwards of the same offensive production which means that if you have an extremely prolific scoring defense men it will greatly increase the odds of a team doing well.
+In conclusion, our selected model suggests that shooting and playmaking ability, but not skating, are associated with how much a player tilts a 5v5 hockey game in their team's favour. On a standardized scale, individual expected goals has by far the strongest association, roughly three times that of both primary and secondary assists. The confidence intervals for the two assist types overlap heavily, so we cannot determine which is more important. Lastly, defencemen are about 5 points higher in `rel_xg` than forwards with the same offensive production, which means that an extremely prolific scoring defenceman will greatly increase the odds of a team doing well.
 
-In final conclusive statement the most important player skill that will increase the odds in the favor of a players team is their shooting ability.
+As a final conclusive statement, the most important player skill for tilting play in a team's favour is shooting ability.
 
-Limitations: these are associations from observational data, not causal effects. The data covers one season for training and one for testing, covering only 5v5 play, and the same players appear in both seasons, so the test set is not fully independent. Ice time partly reflects coaches' trust, and ice time and offensive-zone starts overlap with the skill variables, which makes individual coefficients harder to interpret (the negative ozs effect is unexpected). The selection used the training data, so p-values are optimistic, and the skating result may reflect how skating is measured, not how little it matters. Finally, relative xG is noisy within a single season, which limits how well any model can predict it.
-
-```{r handoff}
-saveRDS(list(train = train, test = test), "p2_data.rds")
-```
+**Limitations:** these are associations from observational data, not causal effects. The data covers one season for training and one for testing, covering only 5v5 play, and the same players appear in both seasons, so the test set is not fully independent. Ice time partly reflects coaches' trust, and ice time and offensive-zone starts overlap with the skill variables, which makes individual coefficients harder to interpret (the negative `ozs` effect is unexpected). The selection used the training data, so p-values are optimistic, and the skating result may reflect how skating is measured, not how little it matters. Finally, relative xG is noisy within a single season, which limits how well any model can predict it.
